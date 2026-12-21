@@ -156,6 +156,9 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             (it.context as? MutableContextWrapper)?.baseContext = context
             return it
         }
+        // Said in the log (the emulator's smoke test fails on it): a page made before WebView's
+        // start held the main thread for that start (BrowserStart, #3532).
+        if (!BrowserStart.ready) Log.w(Browser.TAG, "a page made before WebView started: its start ran on the main thread")
         val w = PageView(MutableContextWrapper(context))
         if (private && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             try {

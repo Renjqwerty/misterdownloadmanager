@@ -785,6 +785,19 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         t.screen = this
         pageless = false
         pageHolder.removeAllViews()
+        if (!BrowserStart.ready) {
+            // WebView hasn't started in this process yet: its start never runs inside this
+            // screen's onCreate or a tap (#3532, #3266). The screen draws first, a spinner where
+            // the page goes, and the page is made once WebView has started (BrowserStart).
+            pageHolder.addView(starting(), k.frameMatch())
+            tabChanged(t)
+            afterFrame {
+                BrowserStart.whenReady(this) {
+                    if (!isDestroyed && BrowserTabs.current === t && t.screen === this && t.web == null) show(t)
+                }
+            }
+            return
+        }
         val w = t.view(this)
         (w.parent as? ViewGroup)?.removeView(w)
         pageHolder.addView(w, k.frameMatch())
@@ -794,6 +807,19 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         w.onResume()
         if (t.url.isEmpty() && t.private) privateIntro()
         tabChanged(t)
+    }
+
+    /** Where the page goes while WebView starts: the page's colour, the accent's spinner in its middle. */
+    private fun starting(): View = FrameLayout(this).apply {
+        setBackgroundColor(k.window)
+        addView(ProgressBar(context).apply { indeterminateTintList = ColorStateList.valueOf(k.accent) },
+            FrameLayout.LayoutParams(k.dp(40), k.dp(40), Gravity.CENTER))
+    }
+
+    /** `then` on the main thread once the frame being made now is drawn (in onCreate: the screen's first). */
+    private fun afterFrame(then: () -> Unit) {
+        val main = android.os.Handler(mainLooper)
+        android.view.Choreographer.getInstance().postFrameCallback { main.post(then) }
     }
 
     private fun privateIntro() {

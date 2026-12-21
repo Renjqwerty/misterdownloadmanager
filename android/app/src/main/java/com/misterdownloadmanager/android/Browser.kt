@@ -242,8 +242,14 @@ object Browser {
         }
     }
 
-    /** Cookies, site data, cache, the history and the tabs' pages forgotten. */
-    fun clearData() {
+    /**
+     * Cookies, site data, cache, the history and the tabs' pages forgotten: once WebView has
+     * started (BrowserStart), whose start would otherwise hold the main thread here, from
+     * Settings → Browser with no page open.
+     */
+    fun clearData() = BrowserStart.whenReady(app) { clearNow() }
+
+    private fun clearNow() {
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()
         WebStorage.getInstance().deleteAllData()
