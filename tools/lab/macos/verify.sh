@@ -1,16 +1,6 @@
 #!/bin/bash
-# A pull request (or any commit) checked on macOS, as a person runs it, on GitHub's macOS runner
-# (.github/workflows/macos-showcase.yml, the verify job): MDM started with its own data folder and
-# download folder, a download from the lab server run to its end in the window (8 connections),
-# its file checked against the server's (SHA-256), the automation API's answer about it, the
-# command line's own download (`--cli get`) checked the same way, pictures of the main window and
-# the progress window, MDM's log, and MDM quit with /exit, timed: once with only the main window,
-# once with a dialog open and the main window minimized (#1651).
-#
-#   verify.sh <Mister Download Manager.app> <labserver program> <out folder>
-#
-# <out>/verify.txt is the summary, one PASS or FAIL line a check; the exit code is 1 when any
-# check failed.
+# Throwaway check of two reports on a real Mac (macos-showcase/bugs4-*, never merged):
+# #3252 a download to an SMB share without the full flush; #3562 the Delete key in the list.
 set -u
 APP=$1; LABSRV=$2; OUT=$3
 WORK="$HOME/Verify"
@@ -19,114 +9,113 @@ MDM_EXE="$APP/Contents/MacOS/misterdownloadmanager"
 . "$(dirname "$0")/lib.sh"
 sum="$OUT/verify.txt"; : >"$sum"
 failed=0
-check() { # <PASS|FAIL> <text>
-  echo "$1 $2" | tee -a "$sum"
-  [ "$1" = PASS ] || failed=1
-}
+check() { echo "$1 $2" | tee -a "$sum"; [ "$1" = PASS ] || failed=1; }
 sha() { shasum -a 256 "$1" | awk '{print $1}'; }
-
-mactool_build || { check FAIL "mactool didn't build"; exit 1; }
-{ sw_vers; uname -m; mt access; mt displays | head -1; } >"$OUT/runner.txt" 2>&1
+mactool_build || { check FAIL "mactool"; exit 1; }
+{ sw_vers; uname -m; mt access; } >"$OUT/runner.txt" 2>&1
 park
 lab_start "$LABSRV" || { check FAIL "lab server"; exit 1; }
 
-DATA="$WORK/data"; DL="$WORK/Downloads"
-mdm_settings "$DATA" "$DL" follow '"show_complete":false'
-if ! mdm_start "$OUT/mdm-stdout.log"; then
-  check FAIL "MDM started and drew its main window"
-  screencapture -x "$OUT/screen-no-window.png"
-  cp -R "$DATA/logs" "$OUT/logs" 2>/dev/null
-  exit 1
-fi
-check PASS "MDM started and drew its main window ($(bounds "$MAIN" | awk '{print $3 "x" $4}') points)"
+# ---- A Samba share on this Mac (127.0.0.1 only), without Apple's extensions, as many NAS are.
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install samba >"$OUT/brew.txt" 2>&1
+SMBD=$(ls "$(brew --prefix samba)"/sbin/{samba-dot-org-smbd,smbd} 2>/dev/null | head -1)
+SHARE="$WORK/share"; MNT="$WORK/mnt"; mkdir -p "$SHARE" "$MNT" "$WORK/smb"; chmod 777 "$SHARE"
+cat >"$WORK/smb/smb.conf" <<C
+[global]
+  server role = standalone server
+  interfaces = 127.0.0.1
+  bind interfaces only = yes
+  smb ports = 1445
+  map to guest = Bad User
+  guest account = $(id -un)
+  private dir = $WORK/smb
+  lock directory = $WORK/smb
+  state directory = $WORK/smb
+  cache directory = $WORK/smb
+  pid directory = $WORK/smb
+  ncalrpc dir = $WORK/smb/rpc
+  log file = $WORK/smb/log
+  disable spoolss = yes
+[lab]
+  path = $SHARE
+  guest ok = yes
+  read only = no
+  force user = $(id -un)
+C
+echo "smbd: $SMBD" >"$OUT/smb.txt"
+sudo -n "$SMBD" -D -s "$WORK/smb/smb.conf" >>"$OUT/smb.txt" 2>&1; sleep 4
+to 30 mount_smbfs -N "//guest:@127.0.0.1:1445/lab" "$MNT" >>"$OUT/smb.txt" 2>&1
+mount | grep "$MNT" >>"$OUT/smb.txt"
+if mount | grep -q "$MNT"; then check PASS "the SMB share is mounted"; else check FAIL "the SMB share is mounted"; sudo cat "$WORK/smb/log" >>"$OUT/smb.txt" 2>&1; fi
+python3 - "$MNT" "$WORK" <<'P' | tee -a "$sum"
+import fcntl, os, sys
+for name, d in (("share", sys.argv[1]), ("local disk", sys.argv[2])):
+    f = open(os.path.join(d, "probe.bin"), "wb"); f.write(b"x" * 100000); f.flush()
+    for what, run in (("F_FULLFSYNC", lambda: fcntl.fcntl(f, 51)), ("fsync", lambda: os.fsync(f.fileno()))):
+        try: run(); r = "ok"
+        except OSError as e: r = f"error {e.errno} ({e.strerror})"
+        print(f"INFO {name}: {what} {r}")
+P
 
-# ---- A download in the window: 200 MB at 1 MB/s a connection, so its 8 connections show.
-name=verify-200M.bin
-url="$BASE/gen/200M/$name?rate=1M"
-t0=$(date +%s)
-if prog=$(opened mdm /d "$url" /p "$DL" /n); then
-  sleep 5; park
-  shoot "$MAIN" "$OUT/main-downloading.png"
-  shoot "$prog" "$OUT/progress.png"
-  check PASS "the progress window opened"
-else
-  check FAIL "the progress window opened"
+DATA="$WORK/data"; DL="$MNT"
+mdm_settings "$DATA" "$DL" light '"show_complete":false'
+python3 - "$DATA/downloads.json" "$MNT" <<'P'
+import json, sys
+p, m = sys.argv[1:]; d = json.load(open(p)); d["settings"]["category_dirs"] = [[c, m] for c, _ in d["settings"]["category_dirs"]]; json.dump(d, open(p, "w"))
+P
+mdm_start "$OUT/mdm-stdout.log" || { check FAIL "MDM started"; cp -R "$DATA/logs" "$OUT/logs"; exit 1; }
+
+# ---- #3252: 200 MB at 1 MB/s a connection: about 25 s, so progress is saved several times.
+name=share-200M.bin
+if prog=$(opened mdm /d "$BASE/gen/200M/$name?rate=1M" /p "$DL" /n); then
+  sleep 12; park; shoot "$prog" "$OUT/smb-progress.png"
+  grep -o '"cursor": *[0-9]*' "$DL/$name.mdm.json" 2>/dev/null | tr '\n' ' ' >"$OUT/resume-at-12s.txt"
 fi
-for _ in $(seq 240); do
-  [ -f "$DL/$name" ] && [ ! -e "$DL/$name.mdm.part" ] && break
-  sleep 1
-done
-secs=$(( $(date +%s) - t0 ))
-if [ -f "$DL/$name" ]; then
-  curl -s "$BASE/gen/200M/$name" -o "$WORK/expected.bin"
-  if [ "$(sha "$DL/$name")" = "$(sha "$WORK/expected.bin")" ]; then
-    check PASS "the window's download finished in ${secs} s and its SHA-256 matches the server's ($(sha "$DL/$name"))"
+for _ in $(seq 150); do [ -f "$DL/$name" ] && [ ! -e "$DL/$name.mdm.part" ] && break; sleep 1; done
+curl -s "$BASE/gen/200M/$name" -o "$WORK/expected.bin"
+if [ -f "$DL/$name" ] && [ "$(sha "$DL/$name")" = "$(sha "$WORK/expected.bin")" ]; then
+  check PASS "#3252: 200 MB finished on the SMB share, SHA-256 as the server's"
+else
+  check FAIL "#3252: the download to the SMB share ($(ls -l "$DL" | tail -n +2 | tr '\n' ';'))"
+fi
+ls -l "$DL" >"$OUT/share-files.txt"
+park; shoot "$MAIN" "$OUT/smb-main.png"
+grep -rhi 'not supported\|os error' "$DATA/logs" | head -5 | tee "$OUT/smb-errors.txt"
+
+# ---- #3562: one finished download on this disk, selected; the real keys (51 is ⌫, 117 ⌦).
+mdm_exit
+DATA="$WORK/data2"; DL="$WORK/Downloads"
+mdm_settings "$DATA" "$DL" light '"show_complete":false'
+mdm_start "$OUT/mdm-stdout-2.log" || { check FAIL "MDM started again"; exit 1; }
+mdm /d "$BASE/gen/1M/notes.bin" /p "$DL" /n; sleep 6; escape
+ls "$DL" >"$OUT/local-files.txt"
+mdm /show select:1; sleep 1
+press() { # <name> <code> [shift]
+  local w
+  mt activate "$PID" >/dev/null; sleep 1
+  if w=$(opened mt key "$2" ${3:-}); then
+    sleep 1; park; shoot "$w" "$OUT/key-$1.png"
+    check PASS "#3562: $1 asks (window: $(mt windows "$PID" | awk -F'\t' -v id="$w" '$1 == id {print $9}'))"
+    escape
   else
-    check FAIL "the window's download's SHA-256 ($(sha "$DL/$name")) differs from the server's ($(sha "$WORK/expected.bin"))"
+    check FAIL "#3562: $1 opened no question"; shoot "$MAIN" "$OUT/key-$1.png"
   fi
-  rm -f "$WORK/expected.bin"
-else
-  check FAIL "the window's download finished in 240 s ($(ls -l "$DL" | tail -n +2 | tr '\n' ';'))"
-fi
-sleep 2; park
-shoot "$MAIN" "$OUT/main-done.png"
-
-# ---- The automation API: on, then the download's status as it reports it.
-cli() { MDM_DATA_DIR="$DATA" to 60 "$MDM_EXE" --cli "$@"; }
-cli api on >"$OUT/api-on.txt" 2>&1
-cli --json status >"$OUT/api-status.json" 2>&1
-if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); x=[i for i in d["downloads"] if i["file"]==sys.argv[2]]; sys.exit(0 if x and x[0]["status"]=="Complete" else 1)' "$OUT/api-status.json" "$name"; then
-  check PASS "the automation API lists it as Complete"
-else
-  check FAIL "the automation API lists it as Complete ($(head -c 300 "$OUT/api-status.json"))"
-fi
-
-# ---- The command line's own download (no window).
-mkdir -p "$WORK/cli"
-if cli --json get "$BASE/gen/64M/cli-64M.bin" -o "$WORK/cli" >"$OUT/cli-get.jsonl" 2>&1 \
-   && [ "$(sha "$WORK/cli/cli-64M.bin")" = "$(curl -s "$BASE/gen/64M/cli-64M.bin" | shasum -a 256 | awk '{print $1}')" ]; then
-  check PASS "--cli get downloaded 64 MB and its SHA-256 matches ($(tail -1 "$OUT/cli-get.jsonl"))"
-else
-  check FAIL "--cli get ($(tail -2 "$OUT/cli-get.jsonl" | tr '\n' ' '))"
-fi
-
-# ---- Quitting: with only the main window, then with a dialog open and the main window
-# minimized (#1651: on Windows /exit sometimes didn't quit then).
-if mdm_exit; then check PASS "/exit quit MDM in $EXIT_SECONDS s (main window only)"; else check FAIL "/exit quit MDM (main window only): $EXIT_SECONDS"; fi
-if mdm_start "$OUT/mdm-stdout-2.log"; then
-  if about=$(opened mdm /show about); then
-    sleep 2; park; shoot "$about" "$OUT/about.png"
-  else
-    log "About: no window"
-  fi
-  mdm /show minimized; sleep 2
-  mt windows "$PID" >"$OUT/windows-before-exit.txt"
-  if mdm_exit; then check PASS "/exit quit MDM in $EXIT_SECONDS s (About open, main window minimized)"; else check FAIL "/exit quit MDM (About open, main window minimized, #1651): $EXIT_SECONDS"; fi
-else
-  check FAIL "MDM started a second time"
-fi
-
-# ---- Every window with macOS's own title bar is opaque, as MDM's log says AppKit has it (the
-# last state of each: the main window is made opaque at its first frame). A titled window that
-# isn't, with AppKit's bar, shows what is behind through that bar on macOS 26 and later, and
-# clicks there fall through (#3390): the progress window and About above. A progress window's
-# title starts with its percentage, which changes: left out, it is one window.
-states=$(grep -rh 'macOS window "' "$DATA" 2>/dev/null | sed -e 's/.*macOS window //' -e 's/^"[0-9]*% /"/' \
-  | awk -F'": ' '{last[$1] = $2} END {for (t in last) print t "\": " last[t]}')
-echo "$states" >"$OUT/window-states.txt"
-titled=$(echo "$states" | grep 'titled yes' | grep 'title bar transparent no')
-see_through=$(echo "$titled" | grep 'opaque no')
-if [ -z "$titled" ]; then
-  check FAIL "MDM's log has the AppKit state of its titled windows (window-states.txt)"
-elif [ -n "$see_through" ]; then
-  check FAIL "every window with macOS's title bar is opaque: $(echo "$see_through" | tr '\n' ';')"
-else
-  check PASS "every window with macOS's title bar is opaque ($(echo "$titled" | wc -l | tr -d ' ') windows: $(echo "$titled" | cut -d: -f1 | tr '\n' ' '))"
-fi
-
-lab_stop
-cp -R "$DATA/logs" "$OUT/logs" 2>/dev/null
-ls "$DATA"/*.log >/dev/null 2>&1 && cp "$DATA"/*.log "$OUT/"
-rm -rf "$DL" "$WORK/cli"
-echo; cat "$sum"
-exit $failed
+}
+press Delete 51
+press Shift-Delete 51 shift
+press forward-Delete 117
+[ -f "$DL/notes.bin" ] && check PASS "the file is still there after the three questions were cancelled" || check FAIL "the file is gone"
+mdm /show find; sleep 2; mt windows "$PID" >"$OUT/windows-find.txt"
+n=$(mine | wc -l); mt key 51; sleep 2
+[ "$(mine | wc -l)" = "$n" ] && check PASS "Delete in Find's box asks nothing" || check FAIL "Delete in Find's box opened a window"
+escape
+mdm /show select:1; mdm /show context:all; sleep 2; park
+screen "$OUT/menu.png"
+n=$(mine | wc -l); mt key 51; sleep 2
+[ "$(mine | wc -l)" = "$n" ] && check PASS "Delete while the menu is open asks nothing" || check FAIL "Delete with a menu open opened a window"
+escape
+if w=$(opened mdm /show shortcuts); then sleep 1; park; shoot "$w" "$OUT/shortcuts.png"; fi
+mdm_exit
+cp -R "$DATA/logs" "$OUT/logs2"; cp -R "$WORK/data/logs" "$OUT/logs"
+umount "$MNT"; sudo -n pkill -f "$SMBD"; lab_stop
+echo; cat "$sum"; exit $failed

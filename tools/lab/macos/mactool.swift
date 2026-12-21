@@ -107,6 +107,10 @@ func key(_ code: UInt16, command: Bool) {
     let src = CGEventSource(stateID: .hidSystemState)
     let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(code), keyDown: true)
     let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(code), keyDown: false)
+    if arg(3) == "shift" {
+        down?.flags = .maskShift
+        up?.flags = .maskShift
+    }
     if command {
         down?.flags = .maskCommand
         up?.flags = .maskCommand
