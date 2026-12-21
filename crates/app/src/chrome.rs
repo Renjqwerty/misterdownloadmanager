@@ -495,19 +495,24 @@ pub enum PopupResult<C> {
 }
 
 /// A key or key combination as written in the shortcuts list ("Ctrl+N", "Shift+Delete"), as
-/// this system shows it: macOS's symbols (⌘N, ⇧⌦), elsewhere the translated key names.
+/// this system shows it: macOS's symbols (⌘N, ⇧⌫), elsewhere the translated key names.
 pub fn key_label(spec: &'static str) -> String {
     key_label_on(spec, cfg!(target_os = "macos"))
 }
 
 fn key_label_on(spec: &'static str, mac: bool) -> String {
     if mac {
+        // The Mac's own Delete key, in every language (a translation names a PC's: "Entf").
+        match spec {
+            "Delete" => return "\u{232b}".to_owned(),
+            "Shift+Delete" => return "\u{21e7}\u{232b}".to_owned(),
+            _ => {}
+        }
         // Translated first ("Drag on blank space", "Home / End"...), then the Mac's symbols.
         crate::i18n::tc("key", spec)
             .replace("Ctrl+", "\u{2318}")
             .replace("Shift+", "\u{21e7}")
             .replace("Alt+", "\u{2325}")
-            .replace("Delete", "\u{2326}")
             .replace("Enter", "\u{21a9}")
     } else {
         crate::i18n::tc("key", spec).to_owned()

@@ -6122,14 +6122,21 @@ pub fn take_key(ui: &Ui, key: egui::Key) -> bool {
     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
 }
 
-/// Whether the key labelled Delete was pressed, Shift or not. `mac`: this system's is a Mac's.
-pub fn delete_pressed(i: &egui::InputState, _mac: bool) -> bool {
+/// Whether the key labelled Delete was pressed, Shift or not. `mac`: this system's is a Mac's,
+/// which arrives as Backspace (#3562; only alone or with Shift: ⌘⌫ and ⌥⌫ are other keys), while
+/// its forward delete (Fn+Delete) arrives as Delete.
+pub fn delete_pressed(i: &egui::InputState, mac: bool) -> bool {
+    let m = i.modifiers;
     i.key_pressed(egui::Key::Delete)
+        || mac && i.key_pressed(egui::Key::Backspace) && !(m.any() && !m.shift_only())
 }
 
 /// [`take_key`] for Delete, as [`delete_pressed`] has it.
-fn take_delete(ui: &Ui, _mac: bool) -> bool {
-    take_key(ui, egui::Key::Delete)
+fn take_delete(ui: &Ui, mac: bool) -> bool {
+    let pressed = ui.input(|i| delete_pressed(i, mac));
+    // Both taken, so neither goes on to what is behind the list.
+    let delete = take_key(ui, egui::Key::Delete);
+    delete || pressed && take_key(ui, egui::Key::Backspace)
 }
 
 #[cfg(test)]
