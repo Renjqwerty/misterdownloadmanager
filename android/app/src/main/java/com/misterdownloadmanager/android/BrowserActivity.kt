@@ -75,6 +75,9 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     private lateinit var progress: ProgressBar
     private lateinit var progressGate: LoaderGate
     private lateinit var pageHolder: FrameLayout
+
+    /** The spinner over the page's area while there is no page yet: WebView starting, or the tab's first page on its way. */
+    private var cover: View? = null
     private lateinit var errorView: LinearLayout
     private lateinit var errorText: TextView
     private lateinit var chip: TextView
@@ -785,11 +788,12 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         t.screen = this
         pageless = false
         pageHolder.removeAllViews()
+        cover = null
         if (!BrowserStart.ready) {
             // WebView hasn't started in this process yet: its start never runs inside this
             // screen's onCreate or a tap (#3532, #3266). The screen draws first, a spinner where
             // the page goes, and the page is made once WebView has started (BrowserStart).
-            pageHolder.addView(starting(), k.frameMatch())
+            coverPage()
             tabChanged(t)
             afterFrame {
                 BrowserStart.whenReady(this) {
@@ -801,6 +805,7 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         val w = t.view(this)
         (w.parent as? ViewGroup)?.removeView(w)
         pageHolder.addView(w, k.frameMatch())
+        if (!t.painted) coverPage()
         w.setOnScrollChangeListener { _, _, y, _, oldY -> pageScrolled(w, y - oldY, y) }
         w.setOnTouchListener { v, e -> pulled(v as WebView, e); false }
         if (barsHidden) barsShown(true, animate = false)
@@ -809,11 +814,13 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         tabChanged(t)
     }
 
-    /** Where the page goes while WebView starts: the page's colour, the accent's spinner in its middle. */
-    private fun starting(): View = FrameLayout(this).apply {
-        setBackgroundColor(k.window)
-        addView(ProgressBar(context).apply { indeterminateTintList = ColorStateList.valueOf(k.accent) },
-            FrameLayout.LayoutParams(k.dp(40), k.dp(40), Gravity.CENTER))
+    /** [cover] over the page's area: the page's colour, the accent's spinner in its middle ([tabChanged] takes it away). */
+    private fun coverPage() {
+        cover = FrameLayout(this).apply {
+            setBackgroundColor(k.window)
+            addView(ProgressBar(context).apply { indeterminateTintList = ColorStateList.valueOf(k.accent) },
+                FrameLayout.LayoutParams(k.dp(40), k.dp(40), Gravity.CENTER))
+        }.also { pageHolder.addView(it, k.frameMatch()) }
     }
 
     /** `then` on the main thread once the frame being made now is drawn (in onCreate: the screen's first). */
@@ -886,6 +893,10 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
 
     override fun tabChanged(tab: BrowserTab) {
         if (tab !== BrowserTabs.current || !::root.isInitialized) return
+        if (tab.painted) {
+            cover?.let { pageHolder.removeView(it) }
+            cover = null
+        }
         if (tab.web == null && tab.screen === this && pageHolder.childCount == 0) {
             // Its page process ended: it loads again.
             show(tab)

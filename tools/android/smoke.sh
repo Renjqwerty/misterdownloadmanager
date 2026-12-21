@@ -601,7 +601,8 @@ echo "browser settings: shown alone, WebView not started; Back returned to MDM"
 # engine) runs once per process, on the main thread wherever the first page is made. Made in the
 # browser screen's onCreate, it held the screen's first frame and the main thread for seconds
 # after a phone started: a black page, then "isn't responding". Its library now loads in the
-# background (BrowserStart, after the app's first frame), and the page is made once WebView has
+# background (BrowserStart, after the app's first frame), its files are read into memory there too
+# (WebViewFiles: the main thread waited for the storage), and the page is made once WebView has
 # started, after the screen has drawn. Fails if the library was loaded on the main thread as the
 # browser opened, if a page was made before the start, or on an ANR.
 echo "== the browser in a new process: WebView starts out of the screen's way"
@@ -615,9 +616,12 @@ adb logcat -c
 adb logcat -b events -c
 adb shell am start -n "$PKG/$ACTIVITY" --ez com.misterdownloadmanager.android.OPEN_BROWSER true
 wait_for 30 browser_on || fail "the browser didn't open"
-sleep 10
+webview_answered() { adb logcat -d | grep -qE "webview start \(whole\): (started|failed)"; }
+wait_for 60 webview_answered || true
+sleep 6
 shot 10-browser-new-process
 adb logcat -d -v threadtime | grep -E "WebViewFactory|webview start|page made before|Displayed $PKG" > "$OUT/browser-start-log.txt" || true
+adb logcat -d -v threadtime | grep -F "webview files" >> "$OUT/browser-start-log.txt" || true
 cat "$OUT/browser-start-log.txt"
 # threadtime: date, time, pid, tid. The main thread's tid is the pid.
 main_load=$(awk -v p="$pid" '$3 == p && $4 == p && /WebViewFactory/ && /Loading/' "$OUT/browser-start-log.txt")
@@ -628,6 +632,29 @@ adb logcat -d -b events | grep -F "am_anr" | grep -F "$PKG" && fail "the app was
 grep -qE "webview start \(whole\): (started|failed)" "$OUT/browser-start-log.txt" \
   || fail "WebView's start was asked for and never answered (the page would wait for good)"
 echo "browser in a new process: WebView's library not loaded on the main thread, the page made after its start, no ANR"
+
+# A tab's first page, from a site slow to answer, on a dark phone (#3266, #3532): WebView draws the
+# page's area plain black until the page comes. The browser keeps its own colour and a spinner there.
+echo "== a slow site on a dark phone: the page's area isn't black while it's on its way"
+adb shell cmd uimode night yes > /dev/null
+SLOW_URL="http://10.0.2.2:8090/gen/1K/page.html?html=1&latency_ms=20000"
+adb shell am start -n "$PKG/$ACTIVITY" --ez com.misterdownloadmanager.android.OPEN_BROWSER true \
+  --es com.misterdownloadmanager.android.BROWSER_URL "$(device_arg "$SLOW_URL")"
+slow_page_asked() { adb shell dumpsys window | grep -E "mCurrentFocus" | grep -qF BrowserActivity; }
+wait_for 30 slow_page_asked || fail "the browser didn't open the slow page"
+sleep 8
+shot 10-browser-slow-page-dark
+# The screen as raw pixels (width and height first, 4 bytes a pixel last): one in the page's area,
+# left of its middle, where the spinner isn't.
+pixel=$(adb exec-out screencap | python3 -c '
+import struct, sys
+raw = sys.stdin.buffer.read()
+w, h = struct.unpack("<II", raw[:8])
+at = len(raw) - w * h * 4 + ((h * 6 // 10) * w + w // 4) * 4
+print(*raw[at:at + 3])')
+adb shell cmd uimode night no > /dev/null
+echo "the page's area while the site hasn't answered: rgb $pixel"
+[ "$pixel" != "0 0 0" ] || fail "the page's area is black while the site hasn't answered"
 
 # The phone's browser (BrowserActivity): it opens, and its ad blocker downloads EasyList and
 # EasyPrivacy with MDM's engine and compiles them. Advisory: the lists come from easylist.to over

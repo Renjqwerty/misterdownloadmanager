@@ -79,6 +79,15 @@ object BrowserStart {
     private fun startUp(uiTasks: Boolean, done: () -> Unit) {
         val a = Asked(uiTasks, done)
         asked += a
+        // Before the start itself, on the same one background thread: the files it runs from, so
+        // its main-thread part doesn't wait for the storage (WebViewFiles). At the usual
+        // priority: a page waits for it.
+        if (uiTasks) {
+            background.execute {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT)
+                WebViewFiles.read(app)
+            }
+        }
         try {
             val config = WebViewStartUpConfig.Builder(background).setShouldRunUiThreadStartUpTasks(uiTasks).build()
             WebViewCompat.startUpWebView(
