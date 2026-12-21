@@ -6127,8 +6127,9 @@ pub fn take_key(ui: &Ui, key: egui::Key) -> bool {
 /// its forward delete (Fn+Delete) arrives as Delete.
 pub fn delete_pressed(i: &egui::InputState, mac: bool) -> bool {
     let m = i.modifiers;
-    i.key_pressed(egui::Key::Delete)
-        || mac && i.key_pressed(egui::Key::Backspace) && !(m.any() && !m.shift_only())
+    // Not `shift_only`, which lets Ctrl through.
+    let alone = !(m.alt || m.ctrl || m.command || m.mac_cmd);
+    i.key_pressed(egui::Key::Delete) || mac && alone && i.key_pressed(egui::Key::Backspace)
 }
 
 /// [`take_key`] for Delete, as [`delete_pressed`] has it.
