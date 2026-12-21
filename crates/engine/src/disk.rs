@@ -46,8 +46,9 @@ pub fn resize_download_file(file: &std::fs::File, length: u64) -> std::io::Resul
 ///
 /// On macOS a full flush (F_FULLFSYNC, what `sync_all` and `sync_data` ask for there) also empties
 /// the drive's own cache, and a file system may not know it: an SMB share answers ENOTSUP (#3252).
-/// There, and only for that answer, the plain `fsync` is what the share has. Any other error (a
-/// full disk, a failing one) is the flush's own.
+/// There, and only when the answer is that the full flush isn't supported (ENOTSUP, or ENOTTY for
+/// the same), the plain `fsync` is what the share has. Any other error (a full disk, a failing
+/// one) is the flush's own.
 #[allow(clippy::disallowed_methods)] // the one place they are called (clippy.toml)
 pub fn flush(file: &File) -> io::Result<()> {
     settle(file, file.sync_all())
