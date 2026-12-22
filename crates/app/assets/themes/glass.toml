@@ -3,9 +3,12 @@
 # borders in a translucent white (a translucent ink on the light side), soft periwinkle as the one
 # accent, and generous 8-point corners.
 #
-# egui draws into an opaque window and blurs nothing, so the glass is in the layering: every
-# border, hover and pressed shade is a translucent tint (`#rrggbbaa`) laid over the pane under it,
-# which is what lets it read as one sheet over another. Text stays at full strength on every pane
+# egui draws into an opaque window and blurs nothing, so the glass is in the layering: button
+# faces, most hairlines and every hover and pressed shade are translucent tints (`#rrggbbaa`) laid
+# over the pane under them, which is what lets one sheet read over another. The panes themselves
+# are opaque, and so are three roles painted under or over something else: `field` (it also covers
+# a row's selection), `list.frame` (a list is filled with it before its inside) and `menu.border`
+# (Windows 11 draws it and takes no transparency). Text stays at full strength on every pane
 # (4.5:1 or more); the accent is a fill or a line, never small text on the canvas.
 #
 # A theme file names only what it changes. A few seeds per variant derive every other colour
@@ -69,23 +72,25 @@ warning = "#ffd27a"
 success = "#62e0a8"
 
 [light]
-# Hairlines: the ink at a low alpha, so an edge is the pane's own colour, a shade deeper.
+# Hairlines: the ink at a low alpha, so an edge is the pane's own colour, a shade deeper; the
+# list's and the menu's are that shade written out, opaque.
 "field.border" = "#1417282e"
 "button.border" = "#14172826"
-"list.frame" = "#1417281f"
+"list.frame" = "#d3d6e0"
 "tree.frame" = "#1417281f"
-"menu.border" = "#14172829"
+"menu.border" = "#d6d7dc"
 "header.sep" = "#14172817"
 "list.grid" = "#1417280a"
 "menu.sep" = "#14172814"
 "egui.window.border" = "#14172829"
 
 # Frosted faces: white at most of its strength over the canvas, brighter under the pointer.
-# Menus and tooltips stay opaque: a menu is a window of its own, with nothing under it to show.
+# Text boxes and lists are that white over the canvas written out, opaque. Menus and tooltips are
+# opaque too: a menu is a window of its own, with nothing under it to show.
 "button" = "#ffffffb8"
 "button.hot" = "#ffffffeb"
 "button.pressed" = "#ffffff8c"
-"field" = "#ffffffcc"
+"field" = "#fcfcfe"
 "menu" = "#fbfcff"
 "egui.window" = "#fbfcff"
 
@@ -107,33 +112,40 @@ success = "#62e0a8"
 "check.on.hot" = "#4b64e3"
 "check.on.pressed" = "#344bc2"
 "check.mark" = "#ffffff"
+# An empty box's edge at 3:1 on the canvas, not only on the panes.
+"check.border" = "#868894"
+"check.border.hot" = "#868894"
 "progress.bar" = "#3d56d6"
 "progress.track" = "#1417281a"
 "selection.text" = "#141728"
 "focus.ring" = "#3d56d6"
 "tree.lines" = "#14172817"
+# An inactive window's title, still at 4.5:1.
+"caption.text.inactive" = "#6c6f7e"
 
 "chip.web" = "#dfe6ff"
 "chip.torrent" = "#efe4fb"
 "chip.text" = "#141728"
 
 [dark]
-# Hairlines: white at a low alpha, the light catching a pane's edge.
+# Hairlines: white at a low alpha, the light catching a pane's edge; the list's and the menu's
+# are that shade written out, opaque.
 "field.border" = "#ffffff26"
 "button.border" = "#ffffff24"
-"list.frame" = "#ffffff1c"
+"list.frame" = "#2d303e"
 "tree.frame" = "#ffffff1c"
-"menu.border" = "#ffffff29"
+"menu.border" = "#414557"
 "header.sep" = "#ffffff14"
 "list.grid" = "#ffffff08"
 "menu.sep" = "#ffffff14"
 "egui.window.border" = "#ffffff29"
 
-# Frosted faces: a thin white over the pane, a little more under the pointer.
+# Frosted faces: a thin white over the pane, a little more under the pointer. Text boxes and
+# lists are that white over the canvas written out, opaque.
 "button" = "#ffffff0f"
 "button.hot" = "#ffffff1f"
 "button.pressed" = "#ffffff08"
-"field" = "#ffffff0a"
+"field" = "#1c1f2f"
 "menu" = "#1d2137"
 "egui.window" = "#1d2137"
 
@@ -158,6 +170,7 @@ success = "#62e0a8"
 "progress.bar" = "#8aa8ff"
 "progress.track" = "#ffffff17"
 "selection.text" = "#ffffff"
+"selection.muted" = "#f1f4ff"
 "focus.ring" = "#8aa8ff"
 "tree.lines" = "#ffffff14"
 
