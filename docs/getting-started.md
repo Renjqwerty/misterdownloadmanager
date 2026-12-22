@@ -274,7 +274,7 @@ MDM follows your system: when Windows (or your desktop's light/dark preference o
   and hover shades in translucent tints, one soft periwinkle accent, 8-point corners, and Metro's
   one-colour icons. Text keeps full contrast on every pane.
 
-![View → Theme open: Classic, Native, High contrast, Metro, Adwaita, Breeze, Luna, Aero, Aqua and Emerald, and Open themes folder](images/help/view-theme.webp)
+![View → Theme open: Classic, Native, High contrast, Metro, Adwaita, Breeze, Luna, Aero, Aqua, Emerald and Glass, and Open themes folder](images/help/view-theme.webp)
 *View → Theme switches at once, keeping the layout.*
 
 <!-- pictures -->
