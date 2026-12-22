@@ -3769,6 +3769,10 @@ These ship in the next version.
   ([#3319](https://github.com/anefzaoui/misterdownloadmanager/issues/3319),
   [#2594](https://github.com/anefzaoui/misterdownloadmanager/issues/2594))
 - ✅ Linux: the menu entry's search words name only MDM and "download manager"
+- ✅ Themes: Glass (frosted panes over a deep, cool canvas, hairline borders and hover shades in
+  translucent tints, a soft periwinkle accent, 8-point corners, Metro's one-colour icons); a
+  theme file of seeds like Emerald's, text at 4.5:1 or more on every pane
+  ([#45](https://github.com/anefzaoui/misterdownloadmanager/issues/45))
 - ✅ Release: each release tag signs the Android app on GitHub's runners and puts its APKs and
   their checksums on the GitHub release by itself (the website's APK button follows), the Google
   Play bundle kept for its upload; the maintainer's computer signs only as a fallback
