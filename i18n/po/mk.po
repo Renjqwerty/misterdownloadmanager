@@ -18436,6 +18436,12 @@ msgid "From &text file..."
 msgstr "Од &текстуална датотека..."
 
 #. menu command in the main window
+#. View → Theme: a style theme's name (frosted panes, translucent hairlines, 8-point corners), a name: keep "Glass" unless your language writes it otherwise
+msgctxt "menu"
+msgid "Glass"
+msgstr ""
+
+#. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 msgctxt "menu"
 msgid "H&elp contents"
