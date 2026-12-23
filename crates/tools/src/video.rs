@@ -1070,6 +1070,92 @@ fn saves_subtitles_only(ours: &[String]) -> bool {
     ours.iter().any(|a| a == "--skip-download")
 }
 
+/// A run that saves only the video's picture (#3524, [`crate::resolve::THUMB_ONLY`]): the page is
+/// looked up, and yt-dlp isn't run again.
+fn saves_thumbnail_only(ours: &[String]) -> bool {
+    ours.iter().any(|a| a == "--write-thumbnail")
+}
+
+/// The picture of the page looked up (`info`) saved as `<stem>.jpg` (#3524): the largest the site
+/// has, brought in through the download's own network settings (`engine`), a JPEG unless it can't
+/// be one ([`crate::cover::as_file`]). Never over a file that is there. None: stopped meanwhile.
+fn save_thumbnail(
+    info: &serde_json::Value,
+    ours: &[String],
+    ffmpeg: Option<&Path>,
+    engine: Option<&ByEngine>,
+    progress: &Mutex<Progress>,
+) -> Result<Option<PathBuf>, String> {
+    let couldnt = |why: String| format!("The video's thumbnail couldn't be downloaded: {why}");
+    let pictures = crate::cover::largest_first(info);
+    if pictures.is_empty() {
+        return Err("The site gives no thumbnail for this video".into());
+    }
+    let (Some(by), Some((dir, stem))) = (engine, template_of(ours)) else {
+        return Err(couldnt("there is no connection to bring it in".into()));
+    };
+    let fetched = by.engine.handle.block_on(async {
+        tokio::select! {
+            got = crate::cover::fetch_largest(&pictures, &by.engine.opts) => Some(got),
+            () = until_stopped(progress) => None,
+        }
+    });
+    let Some(fetched) = fetched else {
+        return Ok(None);
+    };
+    let picture = crate::cover::as_file(fetched.map_err(couldnt)?, ffmpeg);
+    if let Some(why) = &picture.kept {
+        note(
+            progress,
+            format!(
+                "The picture is saved as the site has it (.{}): {why}",
+                picture.ext
+            ),
+        );
+    }
+    write_new(&dir, &stem, &picture)
+        .map(Some)
+        .map_err(|e| format!("Cannot save the video's thumbnail: {e}"))
+}
+
+/// `picture` written to `<stem>.<type>` in `dir`, or `<stem> (2).<type>` and on when that is
+/// taken: a file already there is never written over.
+fn write_new(
+    dir: &Path,
+    stem: &str,
+    picture: &crate::cover::PictureFile,
+) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let mut n = 1;
+    loop {
+        let path = match n {
+            1 => dir.join(format!("{stem}.{}", picture.ext)),
+            n => dir.join(format!("{stem} ({n}).{}", picture.ext)),
+        };
+        match std::fs::File::create_new(&path) {
+            Ok(mut f) => {
+                let written = f.write_all(&picture.bytes);
+                drop(f);
+                if let Err(e) = written {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Ends once the download is stopped.
+async fn until_stopped(progress: &Mutex<Progress>) {
+    while progress.lock().unwrap().state != State::Stopped {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Subtitles saved alone (#2542), for `video` (where the video would be, `<stem>.srt`): the
 /// first of them, as the download's file, the others beside it. None: none was saved.
 fn saved_subtitles(video: &Path) -> Option<PathBuf> {
@@ -1329,12 +1415,14 @@ pub fn check_servers_with(alive: fn(&str) -> bool, serves: fn(&str) -> bool) {
 
 /// yt-dlp's look-up `json` as a run's page, when it offers `selector` under `label` among its
 /// choices (`resolve::choices` with `merge`, or those in one of its sound's languages, #1961):
-/// the menu offered that very choice from it.
+/// the menu offered that very choice from it. The page's picture (#3524) is no format's: any
+/// look-up of the page has it.
 fn offered(json: &[u8], selector: &str, label: &str, merge: bool) -> Option<serde_json::Value> {
     let video = crate::resolve::parse(json)?;
     let same = |c: &crate::resolve::Choice| c.selector == selector && c.label == label;
     let languages = crate::resolve::sound_languages(&video);
-    let found = crate::resolve::choices(&video, merge).iter().any(same)
+    let found = crate::resolve::thumbnail_only(selector)
+        || crate::resolve::choices(&video, merge).iter().any(same)
         || languages.iter().any(|l| {
             crate::resolve::choices_in(&video, merge, Some(&l.code))
                 .iter()
@@ -1410,19 +1498,37 @@ fn yt_dlp_leftover(rest: &str, outputs: bool) -> bool {
 /// [`yt_dlp_leftover`] tells them, letter case aside: what an unfinished run left, and with
 /// `outputs` the finished file and its subtitles. A file not of that shape is left alone.
 pub fn own_files(dir: &Path, stem: &str, outputs: bool) -> Vec<PathBuf> {
-    let prefix = format!("{}.", stem.to_lowercase());
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    rd.filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            name.strip_prefix(&prefix)
-                .is_some_and(|rest| yt_dlp_leftover(rest, outputs))
-        })
-        .map(|e| e.path())
-        .collect()
+    Looks::default().own_files(dir, stem, outputs)
+}
+
+/// Looks for what yt-dlp left ([`own_files`]) for many downloads one after the other, each folder
+/// read once: a folder's files as they were at its first look. Read again for each, thousands of
+/// videos deleted together took their folder's size times their number.
+#[derive(Default)]
+pub struct Looks(std::collections::HashMap<PathBuf, Vec<(String, PathBuf)>>);
+
+impl Looks {
+    /// [`own_files`], in the order of their names.
+    pub fn own_files(&mut self, dir: &Path, stem: &str, outputs: bool) -> Vec<PathBuf> {
+        let files = self.0.entry(dir.to_owned()).or_insert_with(|| {
+            let mut files: Vec<(String, PathBuf)> = (std::fs::read_dir(dir).into_iter())
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path()))
+                .collect();
+            files.sort();
+            files
+        });
+        let prefix = format!("{}.", stem.to_lowercase());
+        let first = files.partition_point(|(name, _)| *name < prefix);
+        files[first..]
+            .iter()
+            .map_while(|(name, path)| Some((name.strip_prefix(&prefix)?, path)))
+            .filter(|(rest, _)| yt_dlp_leftover(rest, outputs))
+            .map(|(_, path)| path.clone())
+            .collect()
+    }
 }
 
 pub struct VideoJob {
@@ -3167,14 +3273,9 @@ fn mend_ffmpeg(
     let say = |text: String| note(progress, text);
     let got = rt.block_on(async {
         // Stopped meanwhile: the repair is given up (its download goes on where it was next time).
-        let stopped = async {
-            while progress.lock().unwrap().state != State::Stopped {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        };
         tokio::select! {
             got = crate::ffmpeg::mend(&dir, &exe, net.as_ref(), began, *mended, &say) => got,
-            () = stopped => Mended::Left,
+            () = until_stopped(progress) => Mended::Left,
         }
     });
     let trouble = match got {
@@ -4055,6 +4156,14 @@ fn attempt(
     // The site's pictures of the video, for a sound's cover once it is saved (#1962).
     let thumbs = crate::cover::candidates(&info);
     let (ours, browser) = (&ours[..], &browser[..]);
+    // Thumbnail only (#3524): the page's picture, and nothing more of yt-dlp.
+    if saves_thumbnail_only(ours) {
+        return match save_thumbnail(&info, ours, recorder.ffmpeg.as_deref(), engine, progress) {
+            Ok(Some(f)) => Attempt::Done(f, Vec::new(), None, None, Vec::new(), Vec::new()),
+            Ok(None) => Attempt::Stopped,
+            Err(e) => failed(e, false),
+        };
+    }
     let changed = moved(&mut info, dead, reroute);
     for (gone, alt) in &changed.swaps {
         note(
@@ -5027,6 +5136,8 @@ impl VideoJob {
         // Subtitles only (#2542): the page looked up and its subtitles saved, as beside a video
         // (yt-dlp fetches them, as it does for a video); no video or sound asked for.
         let subs_only = crate::resolve::subtitles_only(selector);
+        // Thumbnail only (#3524): the page looked up, and its picture brought in by MDM.
+        let thumb_only = crate::resolve::thumbnail_only(selector);
         // An MP3, Opus or FLAC choice (#32, #70): the best sound (in its language, #1961),
         // converted by ffmpeg.
         let convert = crate::resolve::audio_conversion(selector);
@@ -5046,6 +5157,7 @@ impl VideoJob {
         // part's would be the whole's, their times out of step with it (#1662).
         let with_subs = convert.is_none()
             && part.is_none()
+            && !thumb_only
             && subs.langs.iter().any(|l| !l.starts_with("ext:"));
         // How yt-dlp chooses the formats for the engine (#769): the same choice, merge and
         // conversion as the download's run, without downloading.
@@ -5058,6 +5170,8 @@ impl VideoJob {
         ];
         let mut ours: Vec<String> = if subs_only {
             vec!["--skip-download".into(), "--ignore-no-formats-error".into()]
+        } else if thumb_only {
+            vec!["--write-thumbnail".into()]
         } else {
             vec!["-f".into(), format]
         };
@@ -5249,7 +5363,7 @@ impl VideoJob {
             browser: browser.clone(),
             subs: subs.clone(),
             external: external_subs,
-            enabled: !converted && part.is_none(),
+            enabled: !converted && part.is_none() && !thumb_only,
         };
         {
             let (progress, child, recorder) = (progress.clone(), child.clone(), recorder.clone());

@@ -35,7 +35,8 @@
 // opened only for a download closes, #3601), emptyframe (a form sent into an
 // empty hidden frame the page made: the add-on adds no load of its own there, #3638), alt (Alt+click leaves it
 // to the browser: a link, a redirect, a page's script, a bot check's page that runs its script first,
-// #1494; Firefox's own default too, #332), sites (a listed
+// #1494; Firefox's own default too, #332), bypasskey (Options → General → Keys: Delete+click leaves
+// the link to the browser, a plain click on the same link after it is MDM's, #2741), sites (a listed
 // site's page linking to a file on another host leaves it to the browser, #1049), manylinks
 // (Download all links on a page of 20,000 long links, in parts, to one Link grabber list), opened
 // (a PDF or MP3 the browser would show or play), pages (web pages stay pages while that is on,
@@ -93,6 +94,8 @@
 // real sites' players, tools/extension/panel-survey.json; off by default), reconnect (a tab opened while
 // the host couldn't start gets the button once it can, no reload; then MDM started by a click, and
 // reached after it quits and starts again, #474), start (MDM not running: the host starts it),
+// hostfail (each way the browser can fail to start the host, or the host to answer, tried in the real
+// browser: the popup keeps and shows the browser's own words, #3620; E2E_HOST_NAME only),
 // exclude (the toolbar button's "Never take downloads from <site>" says it worked, and is switched
 // off again, #404), sitepause (the popup's "Pause on this site": II on the site's tab, a link
 // clicked there the browser's without a reload, MDM's again once switched off, #2741), recent (the popup's Downloads tab: MDM's downloads with their icons, states and
@@ -107,7 +110,9 @@
 // either manifest; the app of that version isn't called older, #2471),
 // part (the button's menu's "Download a part from here...": the Download video window, its part
 // starting where the player is, #1662), subsonly (the menu's "Subtitles only" for a stream with
-// subtitles, none for one without: the subtitles alone saved by MDM, no window, #2731), calm (the button round in a feed and whole over a big
+// subtitles, none for one without: the subtitles alone saved by MDM, no window, #2731), thumbonly (its
+// "Thumbnail only" for a page that names its video's picture, none for one without: the picture
+// alone saved by MDM as a JPEG, no window, #3524), calm (the button round in a feed and whole over a big
 // player by default, faint as the pointer rests or leaves, dragged outside the player and kept for
 // the site, back in its corner from its menu and from the popup's Reset; #1735 and the feedback
 // of 2026-11-23; E2E_SHOTS: <lang>-<scheme>-feed.png, -player.png, -faint.png, -outside.png,
@@ -578,6 +583,8 @@ const PICKS = (reveal = "") => `function () {
     part: (() => { const e = m.querySelector('[data-act="part"]'); return e ? { text: e.textContent, ...at(e) } : null; })(),
     // #2731: "Subtitles only", when the look-up found subtitles.
     subs: (() => { const e = m.querySelector('[data-act="subs"]'); return e && !e.hidden ? { text: e.textContent, ...at(e) } : null; })(),
+    // #3524: "Thumbnail only", when the look-up found a picture of the video.
+    thumb: (() => { const e = m.querySelector('[data-act="thumb"]'); return e && !e.hidden ? { text: e.textContent, ...at(e) } : null; })(),
     // #1735: the filters' chips (what it lists, its file types, its codecs), and "Put the button
     // back in its corner" when it shows.
     // The video's subtitles' chips have sub (their language, "" for None) instead of a dim.
@@ -785,18 +792,26 @@ async function chromium(bin, profile, dl, page, ready, name = "Chromium") {
       );
     };
     await navigate(page);
-    // `act`: "move" (the default), "click", or "down" / "up" for a drag.
+    // `act`: "move" (the default), "click", or "down" / "up" for a drag. `alt`, `ctrl`, `shift`:
+    // held as mouse modifiers; `del`: Delete pressed around the pointer's actions (#2741).
     let held = false;
-    const mouse = async (x, y, act = "move", { alt = false } = {}) => {
-      const at = { x, y, button: "left", buttons: held ? 1 : 0, modifiers: alt ? 1 : 0 };
-      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at }, sessionId);
-      if (act === "click" || act === "down") {
-        held = true;
-        await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1, clickCount: 1 }, sessionId);
-      }
-      if (act === "click" || act === "up") {
-        held = false;
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0, clickCount: 1 }, sessionId);
+    const mouse = async (x, y, act = "move", { alt = false, ctrl = false, shift = false, del = false } = {}) => {
+      const modifiers = (alt ? 1 : 0) | (ctrl ? 2 : 0) | (shift ? 8 : 0);
+      const at = { x, y, button: "left", buttons: held ? 1 : 0, modifiers };
+      const DEL = { key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 };
+      if (del) await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...DEL }, sessionId);
+      try {
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at }, sessionId);
+        if (act === "click" || act === "down") {
+          held = true;
+          await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: 1, clickCount: 1 }, sessionId);
+        }
+        if (act === "click" || act === "up") {
+          held = false;
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0, clickCount: 1 }, sessionId);
+        }
+      } finally {
+        if (del) await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...DEL }, sessionId);
       }
     };
     // A PNG of a page rectangle (CSS pixels, the device's own pixel ratio) in `file`.
@@ -1098,20 +1113,28 @@ async function firefox(bin, profile, dl, page, ready, name = "Firefox") {
       await until("the page", 15000, () => evaluate("document.readyState === 'complete'").catch(() => false));
     };
     await navigate(page);
-    // Alt held: a key source pressing it around the pointer's actions, tick for tick.
-    const mouse = async (x, y, act = "move", { alt = false } = {}) => {
+    // Keys held around the pointer's actions, tick for tick: Alt (Option), Ctrl, Shift, or
+    // Delete (#2741).
+    const mouse = async (x, y, act = "move", { alt = false, ctrl = false, shift = false, del = false } = {}) => {
       const actions = [{ type: "pointerMove", x: Math.round(x), y: Math.round(y) }];
       if (act === "click" || act === "down") actions.push({ type: "pointerDown", button: 0 });
       if (act === "click" || act === "up") actions.push({ type: "pointerUp", button: 0 });
       const sources = [{ type: "pointer", id: "mouse", actions }];
-      if (alt) {
-        const ALT = "\uE00A";
+      const held = [alt && "\uE00A", ctrl && "\uE009", shift && "\uE008", del && "\uE017"].filter(Boolean);
+      if (held.length) {
         sources.push({
           type: "key",
           id: "keyboard",
-          actions: [{ type: "keyDown", value: ALT }, ...actions.slice(1).map(() => ({ type: "pause" })), { type: "keyUp", value: ALT }],
+          actions: [
+            ...held.map((value) => ({ type: "keyDown", value })),
+            ...actions.slice(1).map(() => ({ type: "pause" })),
+            ...held
+              .slice()
+              .reverse()
+              .map((value) => ({ type: "keyUp", value })),
+          ],
         });
-        actions.push({ type: "pause" });
+        for (let i = 1; i < 2 * held.length; i++) actions.push({ type: "pause" });
       }
       await bidi.send("input.performActions", { context, actions: sources });
     };
@@ -4539,6 +4562,113 @@ const CASES = {
     return `the browser's own download, MDM untouched: ${done.join(", ")}`;
   },
 
+  // #2741: Options → General → Keys... chooses the key held while clicking a link to leave its
+  // download to the browser. Delete chosen: Delete+click leaves the link to the browser, MDM
+  // untouched; a plain click on the same link after it has gone through is MDM's again (one
+  // bypass click leaves one download). The extension asks the host for the new key (Chromium's
+  // worker; Firefox's popup, opened in a tab), as returning to the browser does.
+  async bypasskey(t) {
+    const file = `e2e-bypasskey-${t.name}.zip`;
+    const p = `/gen/1M/${file}`;
+    const saved = JSON.parse(fs.readFileSync(path.join(data, "downloads.json"), "utf8").replace(/^\uFEFF/, ""));
+    const was = saved.settings.capture_bypass_key || "Alt";
+    const labels = { Alt: "Alt", Ctrl: "Ctrl", Shift: "Shift", Delete: "Del/Delete" };
+    const learn = async (key) => {
+      if (t.kind === "chromium") {
+        const got = await t.session.inExtension("refreshRules().then((r) => r && r.bypassKey)");
+        if (got !== key) throw new Error(`the extension's rules say ${got}, not ${key}`);
+      } else {
+        if (!t.session.tab || !t.session.base) throw new Skip("the popup in a tab of its own");
+        const popup = await t.session.tab(`${t.session.base}popup.html`);
+        try {
+          await until(`the popup's hint naming ${labels[key]}`, 10000, () =>
+            popup.evaluate(`document.readyState === "complete" && (document.getElementById("popup-alt") || {}).textContent.includes(${JSON.stringify(labels[key])})`).catch(() => false),
+          );
+        } finally {
+          await popup.close();
+        }
+      }
+    };
+    const tabs = async () => {
+      if (t.kind === "chromium") return t.session.inExtension("chrome.tabs.query({}).then((ts) => ts.map((x) => ({ id: x.id, url: x.pendingUrl || x.url || '' })))");
+      const r = await t.session.bidi("browsingContext.getTree", {});
+      return r.contexts.map((c) => ({ id: c.context, url: c.url || "" }));
+    };
+    const closeTabs = async (ids) => {
+      if (!ids.length) return;
+      if (t.kind === "chromium") await t.session.inExtension(`chrome.tabs.remove(${JSON.stringify(ids)}).catch(() => {}).then(() => true)`);
+      else for (const id of ids) await t.session.bidi("browsingContext.close", { context: id }).catch(() => {});
+    };
+    const fileToBrowser = async (label, link, name) => {
+      const at = path.join(t.dl, name);
+      try {
+        await until(`${name} in the browser's folder`, 20000, () => fs.existsSync(at) && fs.statSync(at).size === 1 << 20);
+      } catch (e) {
+        const item = (await mdmList()).find((d) => d.file === name);
+        e.message += ` (${label}; MDM: ${item ? `${item.status} ${item.path}` : "nothing"}; requests: ${(await requests(link)).map(brief).join("; ") || "none"}; the browser's folder: ${fs.readdirSync(t.dl).join(", ") || "empty"})`;
+        throw e;
+      }
+      await sleep(1500); // sleep-ok: the point of the test, MDM doesn't get the file in that time
+      if ((await mdmList()).some((d) => d.file === name)) throw new Error(`${label}: MDM got it too`);
+      const own = await requests(link);
+      if (own.length !== 1) throw new Error(`${label}: ${own.length} requests for it (only the browser's expected): ${own.map(brief).join("; ")}`);
+      fs.rmSync(at);
+    };
+    await panelSettings({ capture_bypass_key: "Delete" });
+    try {
+      await learn("Delete");
+      await t.session.navigate(`${LAB}/page?link=${encodeURIComponent(p)}`);
+      const a = await rect(t.session, "#link");
+      await t.session.mouse((a.l + a.r) / 2, (a.t + a.b) / 2, "click", { del: true });
+      await fileToBrowser("Delete+click", p, file);
+      // The same link, clicked plainly now: MDM's, since one bypass click left one download.
+      await clickLink(t, p);
+      await arrived(file, 1 << 20);
+      await keptNothing(t.dl);
+
+      // Ctrl chosen: Ctrl+click keeps the browser's new-tab behavior for an ordinary link (the
+      // page stays where it was), and a file link's download stays with the browser.
+      await panelSettings({ capture_bypass_key: "Ctrl" });
+      await learn("Ctrl");
+      const target = `${LAB}/page?link=${encodeURIComponent("/gen/1M/e2e-bypasskey-target.zip")}`;
+      await t.session.navigate(`${LAB}/page?link=${encodeURIComponent(target)}`);
+      const before = await tabs();
+      const b = await rect(t.session, "#link");
+      await t.session.mouse((b.l + b.r) / 2, (b.t + b.b) / 2, "click", { ctrl: true });
+      let opened = [];
+      try {
+        opened = await until("a new tab from Ctrl+click", 10000, async () => {
+          const now = await tabs();
+          const added = now.filter((x) => !before.some((y) => y.id === x.id));
+          return added.length ? added : false;
+        });
+      } catch (e) {
+        e.message += ` (tabs: ${JSON.stringify(await tabs())})`;
+        throw e;
+      }
+      const here = await t.session.evaluate("location.href");
+      if (here !== `${LAB}/page?link=${encodeURIComponent(target)}`) throw new Error(`Ctrl+click: the original tab left its page: ${here}`);
+      const other = opened.find((x) => x.url === target) || (await until("the new tab's page", 10000, async () => (await tabs()).find((x) => !before.some((y) => y.id === x.id) && x.url === target)).catch(() => null));
+      if (!other) throw new Error(`Ctrl+click: the new tab is not ${target}: ${JSON.stringify(await tabs())}`);
+      await closeTabs(opened.map((x) => x.id));
+
+      const cfile = `e2e-bypasskey-ctrl-${t.name}.zip`;
+      const cp = `/gen/1M/${cfile}`;
+      await t.session.navigate(`${LAB}/page?link=${encodeURIComponent(cp)}`);
+      const beforeFile = await tabs();
+      const c = await rect(t.session, "#link");
+      await t.session.mouse((c.l + c.r) / 2, (c.t + c.b) / 2, "click", { ctrl: true });
+      await fileToBrowser("Ctrl+click", cp, cfile);
+      const extra = (await tabs()).filter((x) => !beforeFile.some((y) => y.id === x.id)).map((x) => x.id);
+      await closeTabs(extra);
+      await keptNothing(t.dl);
+      return "Delete+click leaves the file to the browser and a plain click after it is MDM's; Ctrl+click opens an ordinary link in a new tab (the old tab stays) and leaves a file link's download to the browser";
+    } finally {
+      await panelSettings({ capture_bypass_key: was });
+      await learn(was).catch(() => {});
+    }
+  },
+
   // #1049: a site in Options' excluded sites keeps the files its pages link to on another host
   // (a CDN) in the browser, by the page the download came from (its referrer): a page on
   // localhost, listed, links to a file on 127.0.0.1, not listed.
@@ -7185,6 +7315,67 @@ thumb.addEventListener("mouseleave", () => { preview.classList.add("off"); docum
     }
   },
 
+  // #3524: the button's menu offers "Thumbnail only" once its look-up found a picture of the video
+  // (the lab's /pictured names it as og:image, a WebP), never for the same page without one;
+  // chosen, MDM saves the picture alone, as a JPEG with ffmpeg, in the Video folder, with no
+  // window. E2E_SHOTS (Chromium): <lang>-<scheme>-thumb-only-menu.png.
+  async thumbonly(t) {
+    if (!ytdlp) throw new Skip("no yt-dlp (E2E_YTDLP or PATH)");
+    await stopApp();
+    fs.rmSync(path.join(data, "ipc.json"), { force: true });
+    spawn(appExe, ["/startup"], { env: process.env, stdio: "ignore", detached: false });
+    try {
+      await until("the test instance, in the notification area", 20000, () => mdmList().then(() => true, () => false));
+      const pid = appPid();
+      const s = t.session;
+      const menuOf = async (address) => {
+        await s.navigate(`${LAB}${address}`);
+        const v = await until("the player's box", 10000, () => rect(s, "#player"));
+        // Its answer from MDM can take longer than hover() waits: the browser starts the host for
+        // it, 15 seconds on a busy computer.
+        await until(`the button over the player (${address})`, 60000, () => hover(s, v));
+        await clickArrow(s);
+        return until(`the menu, its look-up ended (${address})`, 60000, async () => {
+          const p = await s.picks("open");
+          return p && !p.busy && p.rows.length > 1 ? p : null;
+        });
+      };
+      const plain = await menuOf("/pictured?pic=no");
+      if (plain.thumb) throw new Error(`"${plain.thumb.text}" offered for a page without a picture`);
+      const m = await menuOf("/pictured");
+      if (!m.thumb || !m.thumb.text) throw new Error(`no "Thumbnail only" in the menu of the page with a picture (${m.open.text})`);
+      if (m.thumb.y <= m.part.y) throw new Error("Thumbnail only isn't under Download a part from here...");
+      const shots = process.env.E2E_SHOTS && s.shot ? path.resolve(process.env.E2E_SHOTS) : "";
+      const tag = `${process.env.E2E_LANG || "en"}-${process.env.E2E_COLOR_SCHEME || "system"}`;
+      if (shots) await s.shot(path.join(shots, `${tag}-thumb-only-menu.png`), { l: Math.max(0, m.box.l - 8), t: Math.max(0, m.box.t - 8), r: m.box.r + 8, b: m.box.b + 8 });
+      const before = new Set((await mdmList()).map((d) => d.id));
+      const folder = path.join(downloads, "Video");
+      const files = () => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
+      const had = new Set(files());
+      await s.mouse(m.thumb.x, m.thumb.y, "click");
+      const item = await until("the picture in Mister Download Manager", 60000, async () => {
+        const d = (await mdmList()).find((x) => !before.has(x.id));
+        if (d && d.status === "Error") throw new Error(`MDM's download failed: ${d.error}`);
+        return d && d.status === "Complete" ? d : null;
+      });
+      if (path.dirname(path.resolve(item.path)) !== path.resolve(folder)) throw new Error(`saved in ${item.path}, not the Video folder`);
+      const bytes = fs.readFileSync(item.path);
+      const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && /\.jpg$/i.test(item.path);
+      const webp = bytes.toString("latin1", 8, 12) === "WEBP" && /\.webp$/i.test(item.path);
+      // Without ffmpeg the picture stays as the site has it.
+      if (!jpeg && !webp) throw new Error(`${item.path} (${bytes.length} bytes) isn't the picture under its own type`);
+      const added = files().filter((f) => !had.has(f));
+      if (added.length !== 1) throw new Error(`more than the picture was saved: ${added.join(", ")}`);
+      if (WIN && appWindows(pid).includes(VIDEO_WINDOW)) throw new Error("the Download video window opened");
+      // Off the list with its file, so the next browser's is a new download.
+      await ipc({ action: "delete", ids: [item.id] });
+      fs.rmSync(item.path, { force: true });
+      return `"${m.thumb.text}" for the page with a picture only; chosen: ${item.file} (${jpeg ? "JPEG" : "WebP"}, ${bytes.length} bytes), no video, no window`;
+    } finally {
+      await stopApp();
+    }
+  },
+
   // #1092: a feed whose page names no video (/feed: yt-dlp finds none in it nor in its post's
   // page), its players fed by the page (blob:): the button over each offers what the tab played
   // for that video, found by its length. The first post's file, fetched in ranges: "Download best"
@@ -8106,6 +8297,16 @@ body{margin:0;font:16px system-ui}
     return done.join("; ");
   },
 
+  // #3620: the browser can't start MDM's host, or it stops before it answers. Chromium starts it
+  // through the program the ComSpec variable names, Firefox directly: each way it can go wrong is
+  // tried in the real browser (the test host's manifest pointed at a copy in an awkward folder, at
+  // a program that stops, talks out of turn or never answers; a browser of its own for each
+  // ComSpec). E2E_SHOTS (Chromium): <lang>-<scheme>-host-failed.png, the popup then.
+  // E2E_HOSTFAIL_TABLE=<file>: what the browser said to each, one line per try.
+  async hostfail(t) {
+    return hostFail(t);
+  },
+
   // MDM not running: the host starts it (off the screens, with the test's data folder: both
   // reach it through the browser's environment) and hands the download over.
   async start(t) {
@@ -8389,6 +8590,147 @@ export function regRestore(before, dir, written = []) {
   return { changed, differ: differ.map((b) => b.key) };
 }
 
+// The hostfail case (#3620).
+async function hostFail(t) {
+  const manifest = testManifests[t.kind];
+  if (!manifest) throw new Skip("E2E_HOST_NAME only: it points the test host's manifest elsewhere");
+  const chromiumKind = t.kind === "chromium";
+  const good = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  const dir = path.join(work, "hostfail", t.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const point = (program) => fs.writeFileSync(manifest, JSON.stringify({ ...good, path: program }, null, 2));
+  // One question to the host as the extension asks it, one no host can read (an address that is a
+  // number: nothing is noted of the browser): its refusal is an answer; else the browser's own words.
+  const ask = async (s, wait = 6000) => {
+    const popup = await s.tab(`${s.base}popup.html`);
+    try {
+      return await until("the popup's page", 10000, () =>
+        popup
+          .evaluate(
+            `Promise.race([(globalThis.browser ?? chrome).runtime.sendNativeMessage(${JSON.stringify(good.name)}, { url: 1 }).then((r) => "answered " + (r && r.why), (e) => String((e && e.message) || e)), new Promise((r) => setTimeout(() => r("no answer in ${wait / 1000} s"), ${wait}))])`,
+          )
+          .catch(() => ""),
+      );
+    } finally {
+      await popup.close();
+    }
+  };
+  // What the extension kept of a failure, and what its popup shows.
+  const shots = process.env.E2E_SHOTS ? path.resolve(process.env.E2E_SHOTS) : "";
+  let shown = false;
+  const kept = async (s) => {
+    const popup = await s.tab(`${s.base}popup.html`);
+    try {
+      const said = await until("the popup's problem", 15000, () =>
+        popup
+          .evaluate(
+            `(async () => { const { status } = await (globalThis.browser ?? chrome).storage.local.get({ status: {} }); const box = document.getElementById("problem"); const said = document.getElementById("problem-said"); return status.why && !box.hidden ? { why: status.why, error: status.error ?? null, said: said && !said.hidden ? said.textContent : null } : null; })()`,
+          )
+          .catch(() => null),
+      );
+      if (shots && popup.shot && !shown) {
+        shown = true;
+        await popup.shot(path.join(shots, `${process.env.E2E_LANG || "en"}-${process.env.E2E_COLOR_SCHEME || "system"}-host-failed.png`));
+      }
+      return said;
+    } finally {
+      await popup.close();
+    }
+  };
+  const table = [];
+  const wrong = [];
+  const note = (what, said, expected) => {
+    table.push(`${t.name}\t${what}\t${said}`);
+    if (expected && !expected.test(said)) wrong.push(`${what}: ${said}`);
+  };
+  const ANSWERED = /^answered refused$/;
+  try {
+    // The host's folder: names a command line can trip over.
+    const nmhost = exe("misterdownloadmanager-nmhost");
+    for (const folder of ["plain", "with space", "R&D", "R&D space", "a(1)", "a^b", "a%TEMP%b", "a%b", "a!b", "a,b;c=d", "a'b", "Đặng 用户"]) {
+      const at = path.join(dir, folder);
+      fs.mkdirSync(at);
+      const copy = path.join(at, path.basename(nmhost));
+      fs.copyFileSync(nmhost, copy);
+      point(copy);
+      note(`folder ${folder}`, await ask(t.session));
+    }
+    // A program that isn't MDM's host, run by node: gone at once, words before its message, no
+    // answer at all.
+    const stub = path.join(dir, "stub.mjs");
+    fs.writeFileSync(
+      stub,
+      `const say = (v) => { const b = Buffer.from(JSON.stringify(v)); const n = Buffer.alloc(4); n.writeUInt32LE(b.length); process.stdout.write(Buffer.concat([n, b])); };
+const how = process.argv[2];
+if (how === "exit") process.exit(1);
+if (how === "words") process.stdout.write("Hello from a start script\\r\\n");
+if (how === "late") setTimeout(() => say({ why: "refused" }), 4000);
+else if (how !== "never") say({ why: "refused" });
+process.stdin.resume();
+process.stdin.on("end", () => process.exit(0));
+`,
+    );
+    for (const how of ["fine", "exit", "words", "late", "never"]) {
+      const cmd = path.join(dir, `${how}.cmd`);
+      fs.writeFileSync(cmd, `@"${process.execPath}" "${stub}" ${how}\r\n`);
+      point(cmd);
+      note(`a host that is ${how}`, await ask(t.session));
+    }
+    // Not a program at all.
+    const broken = path.join(dir, "broken.exe");
+    fs.writeFileSync(broken, "not a program");
+    point(broken);
+    note("a damaged program", await ask(t.session));
+    point(path.join(dir, "gone.exe"));
+    note("a program that is gone", await ask(t.session));
+    point(good.path);
+    note("the host itself", await ask(t.session), ANSWERED);
+
+    // ComSpec, in a browser of its own started with it. null: not set.
+    const cmdExe = path.join(process.env.SystemRoot, "System32", "cmd.exe");
+    const driver = chromiumKind ? chromium : firefox;
+    const specs = {
+      "ComSpec as Windows sets it": cmdExe,
+      "ComSpec not set": null,
+      "ComSpec names a file that is gone": "C:\\gone\\cmd.exe",
+      "ComSpec ends in ;": `${cmdExe};`,
+      "ComSpec in quotes": `"${cmdExe}"`,
+      "ComSpec unexpanded": "%SystemRoot%\\system32\\cmd.exe",
+      "ComSpec is PowerShell": path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    };
+    for (const [n, [what, value]] of Object.entries(specs).entries()) {
+      const profile = path.join(work, `profile-${t.name}-comspec-${n}`);
+      fs.mkdirSync(profile);
+      const before = process.env.ComSpec;
+      if (value === null) delete process.env.ComSpec;
+      else process.env.ComSpec = value;
+      // The driver starts the browser before it first waits: only that start has this ComSpec.
+      const starting = driver(t.bin, profile, t.dl, `${LAB}/page?link=none`, async () => {}, `${t.name} (${what})`);
+      process.env.ComSpec = before;
+      const s = await starting;
+      try {
+        const said = await ask(s);
+        const works = !chromiumKind || n === 0;
+        note(what, said, works ? ANSWERED : null);
+        if (ANSWERED.test(said)) continue;
+        const { why, error, said: shows } = await kept(s);
+        note(`${what}: the popup`, `${why}; kept: ${error}; shown: ${shows}`);
+        if (why !== "host-failed" || error !== said || shows !== said) wrong.push(`${what}: the browser said "${said}", the popup keeps "${error}" and shows "${shows}" (${why})`);
+      } finally {
+        s.close();
+      }
+    }
+  } finally {
+    fs.writeFileSync(manifest, JSON.stringify(good, null, 2));
+    if (process.env.E2E_HOSTFAIL_TABLE) fs.appendFileSync(path.resolve(process.env.E2E_HOSTFAIL_TABLE), `${table.join("\n")}\n`);
+  }
+  if (wrong.length) throw new Error(wrong.join("; "));
+  return `${table.length} ways tried`;
+}
+
+// The test host's manifests, by browser family (testHost), for the hostfail case.
+let testManifests = {};
+
 // E2E_HOST_NAME=com.mdm.sometest (Windows): the host is registered under that test name only, for
 // this run's browsers only (per user), instead of `nmhost --register`'s every browser under the
 // real name: a browser you have open never reaches the test's host. The extensions loaded are
@@ -8444,6 +8786,7 @@ function testHost(name, browsers, nmhost) {
     write("firefox", { allowed_extensions: [id] });
     firefoxExtension = { type: "path", path: dir };
   }
+  testManifests = manifests;
   // One key per browser family's registry place (Firefox and its forks share one).
   const entries = [...new Map(browsers.map((b) => [`HKCU\\${TEST_HOST_KEYS[b]}\\${name}`, manifests[BROWSERS[b][0]]])).entries()];
   const keys = entries.map(([k]) => k);
@@ -8685,7 +9028,7 @@ async function run() {
             }
           }).then(() => sleep(300)); // its answer stored
         session = await (kind === "firefox" ? firefox : chromium)(bin, profile, dl, `${LAB}/page?link=none`, ready, name);
-        const t = { name, kind, session, dl, snap, last: name === names[names.length - 1], ua: await session.evaluate("navigator.userAgent") };
+        const t = { name, kind, bin, session, dl, snap, last: name === names[names.length - 1], ua: await session.evaluate("navigator.userAgent") };
         // Firefox's family: whether it asks what to do with each new type (E2E_FIREFOX_ASK).
         const asks = session.inBrowser
           ? `, asks for new types: ${await session.inBrowser(`Services.prefs.getBoolPref("browser.download.always_ask_before_handling_new_types", false)`)}`
