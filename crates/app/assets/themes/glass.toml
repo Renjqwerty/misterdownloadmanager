@@ -8,8 +8,8 @@
 # over the pane under them, which is what lets one sheet read over another. The panes themselves
 # are opaque, and so are three roles painted under or over something else: `field` (it also covers
 # a row's selection), `list.frame` (a list is filled with it before its inside) and `menu.border`
-# (Windows 11 draws it and takes no transparency). Text stays at full strength on every pane
-# (4.5:1 or more); the accent is a fill or a line, never small text on the canvas.
+# (Windows 11 draws it and takes no transparency). The main text stays at full strength on every
+# pane (4.5:1 or more); the accent is a fill or a line, never small text on the canvas.
 #
 # A theme file names only what it changes. A few seeds per variant derive every other colour
 # (`crate::derive`), so a role MDM adds later arrives in this look rather than the classic one.

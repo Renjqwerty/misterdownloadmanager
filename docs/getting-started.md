@@ -272,7 +272,7 @@ MDM follows your system: when Windows (or your desktop's light/dark preference o
   6-point corners on every control, and Metro's one-colour icons.
 - **Glass**: frosted panes over a deep, cool canvas (a pale one in light mode), hairline borders
   and hover shades in translucent tints, one soft periwinkle accent, 8-point corners, and Metro's
-  one-colour icons. Text keeps full contrast on every pane.
+  one-colour icons. The main text keeps 4.5:1 or more on every pane.
 
 ![View → Theme open: Classic, Native, High contrast, Metro, Adwaita, Breeze, Luna, Aero, Aqua, Emerald and Glass, and Open themes folder](images/help/view-theme.webp)
 *View → Theme switches at once, keeping the layout.*
